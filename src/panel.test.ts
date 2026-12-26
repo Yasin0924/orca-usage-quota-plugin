@@ -15,12 +15,12 @@ function readRepoFile(relPath: string): string {
   return readFileSync(join(ROOT_DIR, relPath), 'utf8')
 }
 
-describe('v0.3.1 manifest, layout order, responsive CSS, and sanitization', () => {
-  test('manifest version is 0.3.1 and no private IP remains in repo docs/config/source', () => {
+describe('manifest, layout order, responsive CSS, and sanitization', () => {
+  test('manifest version is 0.3.2 and no private IP remains in repo docs/config/source', () => {
     const manifestRaw = readRepoFile('orca-plugin.json')
     const manifest = JSON.parse(manifestRaw) as { version: string; id: string }
     assert.equal(manifest.id, 'usage-quota-monitor')
-    assert.equal(manifest.version, '0.3.1')
+    assert.equal(manifest.version, '0.3.2')
 
     const filesToCheck = [
       'orca-plugin.json',
@@ -46,7 +46,26 @@ describe('v0.3.1 manifest, layout order, responsive CSS, and sanitization', () =
     assert.ok(readRepoFile('README.md').includes('<your-server-ip>'))
   })
 
-  test('panel/index.html places sections in exact v0.3.1 order with account quotas last before HTTP token card', () => {
+  test('status bar modes reuse the existing capabilities, command, panel and item', () => {
+    const { capabilities, contributes } = JSON.parse(readRepoFile('orca-plugin.json'))
+    assert.deepEqual(capabilities.map((c: { kind: string }) => c.kind), [
+      'storage:own', 'settings:own', 'secrets:own', 'notifications:show',
+    ])
+    assert.deepEqual(contributes.commands.map((c: { id: string }) => c.id), ['usage-quota.refresh'])
+    assert.deepEqual(contributes.panels.map((p: { id: string }) => p.id), ['dashboard'])
+    assert.equal(contributes.statusBarItems.length, 1)
+    const [item] = contributes.statusBarItems
+    assert.equal(item.id, 'quota-summary')
+    assert.equal(item.command, 'usage-quota.refresh')
+    assert.equal(item.text, '今日 --')
+    const mode = contributes.settings.find((s: { key: string }) => s.key === 'statusBarMode')
+    assert.equal(mode.title, '底部状态栏展示内容')
+    assert.equal(mode.default, 'today')
+    assert.deepEqual(mode.enum, ['today', 'quota', 'off'])
+    assert.deepEqual(mode.enumLabels, ['今日实际用量（推荐，与官方互补）', '账号剩余额度', '隐藏状态栏胶囊'])
+  })
+
+  test('panel/index.html places account quotas last before the HTTP token card', () => {
     const html = readRepoFile('panel/index.html')
 
     const orderedIds = [

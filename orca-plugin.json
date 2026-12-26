@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "usage-quota-monitor",
   "name": "AI 用量与额度看板",
-  "version": "0.3.1",
-  "description": "统一监控 Antigravity (Gemini) 与 Codex 全量 Token 消耗、逐时和每日趋势及托管账号实时剩余额度，提供右侧边栏看板与左下角状态栏胶囊。",
+  "version": "0.3.2",
+  "description": "在右侧看板查看 Antigravity (Gemini) 与 Codex 的 Token 用量、逐时和每日趋势及账号额度。底栏默认显示今日用量与参考价，可切换为剩余额度或隐藏。",
   "author": {
     "name": "Yasin0924"
   },
@@ -42,10 +42,10 @@
     "statusBarItems": [
       {
         "id": "quota-summary",
-        "text": "额度 --",
+        "text": "今日 --",
         "icon": "gauge",
         "tone": "neutral",
-        "tooltip": "AI 用量与额度：点击立即刷新",
+        "tooltip": "今日用量 · 点击立即刷新",
         "alignment": "left",
         "command": "usage-quota.refresh"
       }
@@ -137,6 +137,23 @@
         "default": 5,
         "minimum": 0,
         "maximum": 120
+      },
+      {
+        "key": "statusBarMode",
+        "title": "底部状态栏展示内容",
+        "description": "默认显示北京时间今日 Token 用量与参考价，配合 Orca 自带的剩余额度。也可显示账号额度或仅隐藏插件胶囊，后台刷新和看板照常运行。切换后立即生效。",
+        "type": "string",
+        "default": "today",
+        "enum": [
+          "today",
+          "quota",
+          "off"
+        ],
+        "enumLabels": [
+          "今日实际用量（推荐，与官方互补）",
+          "账号剩余额度",
+          "隐藏状态栏胶囊"
+        ]
       },
       {
         "key": "defaultQuotaMode",

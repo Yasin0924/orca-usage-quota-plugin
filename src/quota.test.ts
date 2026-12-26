@@ -132,6 +132,8 @@ function makeFixtureSnapshot(overrides: Partial<UsageSnapshot> = {}): UsageSnaps
 }
 
 describe('quota thresholds and formatting', () => {
+  const quota = { statusBarMode: 'quota', nowMs: 1_800_000_000_000 } as const
+
   test('panel alert severity thresholds match <=15 red, <=40 orange, >40 green, expired gray', () => {
     assert.equal(getPanelBucketSeverity(0, false), 'danger')
     assert.equal(getPanelBucketSeverity(15, false), 'danger')
@@ -171,7 +173,7 @@ describe('quota thresholds and formatting', () => {
   test('formats compact status bar summary and detailed tooltip for active accounts', () => {
     const snap = makeFixtureSnapshot()
     const summary = buildQuotaSummary(snap, {
-      nowMs: 1_800_000_000_000,
+      ...quota,
       sourceLabel: 'SSH · my-orca-server',
     })
 
@@ -199,7 +201,7 @@ describe('quota thresholds and formatting', () => {
       ...Array.from({ length: 3 }, (_, i) => ({ ...codex[0], active: false, email: `cx-${i}@example.test` })),
       codex[0],
     ]
-    const { tooltip, text } = buildQuotaSummary(snap, { nowMs: 1_800_000_000_000 })
+    const { tooltip, text } = buildQuotaSummary(snap, quota)
     assert.ok(tooltip.length <= 256)
     assert.ok(text.length <= 64)
     assert.ok(tooltip.includes(snap.generatedAt))
@@ -216,7 +218,7 @@ describe('quota thresholds and formatting', () => {
       list[0].email = long + '@example.test'
       for (let i = 0; i < 50; i++) list.push({ ...list[0], active: false })
     }
-    const options = { nowMs: 1_800_000_000_000, sourceLabel: long, lastError: long }
+    const options = { ...quota, sourceLabel: long, lastError: long }
     const stale = buildQuotaSummary(snap, options)
     assert.match(stale.tooltip, /G-5h 剩70%/)
     assert.match(stale.tooltip, /CX ★ .*5h 剩95%/)
@@ -229,38 +231,177 @@ describe('quota thresholds and formatting', () => {
     }
   })
 
-  test('switches status bar tone to warning and danger based on lowest active remaining %', () => {
+  test('hidden 3P buckets only warn in the tooltip, even with a long error and many accounts', () => {
+    const snap = makeFixtureSnapshot()
+    const ag = snap.accounts.antigravity[0].buckets
+    ag[0].usedPercent = 52
+    ag[1].usedPercent = 26
+    ag[2].usedPercent = 100
+    ag[3].usedPercent = 85
+    snap.accounts.codex[0].buckets[0].usedPercent = 45
+    for (let i = 0; i < 20; i++) snap.accounts.antigravity.push(snap.accounts.antigravity[1])
+
+    const summary = buildQuotaSummary(snap, quota)
+    assert.equal(summary.text, 'AG 5h 48% · 周 74% | CX 5h 55%')
+    assert.equal(summary.minRemainingPercent, 48)
+    assert.equal(summary.tone, 'neutral')
+    assert.match(summary.tooltip, /未展示的低额度：AG 3P-5h 剩0% \/ AG 3P-周 剩15%/)
+    const stale = buildQuotaSummary(snap, { ...quota, lastError: '⚠️'.repeat(200) })
+    assert.equal(stale.tone, 'warning')
+    assert.match(stale.tooltip, /未展示的低额度：AG 3P-5h 剩0%/)
+    assert.ok(stale.tooltip.length <= 256)
+  })
+
+  test('ignores expired and unknown percentages, and a hidden weekly value above 40%', () => {
+    const snap = makeFixtureSnapshot()
+    const ag = snap.accounts.antigravity[0].buckets
+    ag[0].usedPercent = 100
+    ag[0].expired = true
+    ag[1].usedPercent = null
+    ag[2].usedPercent = 100
+    ag[2].resetsAt = quota.nowMs - 1
+    snap.accounts.codex[0].buckets[1].usedPercent = 59
+    const summary = buildQuotaSummary(snap, quota)
+    assert.equal(summary.text, 'AG 5h 重置 | CX 5h 95%')
+    assert.equal(summary.minRemainingPercent, 95)
+    assert.equal(summary.tone, 'neutral')
+    assert.doesNotMatch(summary.tooltip, /未展示的低额度/)
+  })
+
+  test('switches status bar tone to warning and danger based on lowest visible remaining %', () => {
     const warnSnap = makeFixtureSnapshot()
     warnSnap.accounts.antigravity[0].buckets[0].usedPercent = 70 // 30% remaining
-    const warnSummary = buildQuotaSummary(warnSnap, { nowMs: 1_800_000_000_000 })
+    const warnSummary = buildQuotaSummary(warnSnap, quota)
     assert.equal(warnSummary.tone, 'warning')
     assert.equal(warnSummary.minRemainingPercent, 30)
 
     const dangerSnap = makeFixtureSnapshot()
     dangerSnap.accounts.codex[0].buckets[1].usedPercent = 88 // 12% remaining weekly
-    const dangerSummary = buildQuotaSummary(dangerSnap, { nowMs: 1_800_000_000_000 })
+    const dangerSummary = buildQuotaSummary(dangerSnap, quota)
     assert.equal(dangerSummary.tone, 'danger')
     assert.equal(dangerSummary.minRemainingPercent, 12)
     assert.equal(dangerSummary.text, 'AG 5h 70% · 周 71% | CX 5h 95% · 周 12%')
   })
 
   test('handles null snapshot states and stale errors gracefully', () => {
-    const loading = buildQuotaSummary(null, { loading: true })
+    const loading = buildQuotaSummary(null, { ...quota, loading: true })
     assert.equal(loading.text, '额度刷新中…')
     assert.equal(loading.tone, 'neutral')
 
-    const failed = buildQuotaSummary(null, { lastError: 'SSH timeout', sourceLabel: 'SSH · my-orca-server' })
+    const failed = buildQuotaSummary(null, { ...quota, lastError: 'SSH timeout', sourceLabel: 'SSH · my-orca-server' })
     assert.equal(failed.text, '额度拉取失败')
     assert.equal(failed.tone, 'danger')
     assert.match(failed.tooltip, /SSH timeout/)
 
     const staleSnap = makeFixtureSnapshot()
     const stale = buildQuotaSummary(staleSnap, {
-      nowMs: 1_800_000_000_000,
+      ...quota,
       lastError: 'Network down',
     })
     assert.equal(stale.text, 'AG 5h 70% · 周 71% | CX 5h 95% !')
     assert.equal(stale.tone, 'warning')
     assert.match(stale.tooltip, /Network down/)
+  })
+})
+
+describe('today status bar', () => {
+  const nowMs = 1_800_000_000_000
+
+  test('defaults to snapshot.today across providers, counting cached input and excluding reasoning', () => {
+    const snap = makeFixtureSnapshot()
+    const row = snap.rows[0]
+    snap.rows = [
+      { ...row, i: 6_000_000, k: 60_000_000, o: 200_000, t: 200_000, p: 20 },
+      { ...row, s: 'codex', i: 600_000, k: 9_000_000, o: 1_000_000, c: 7, p: 3.5 },
+      { ...row, d: '2026-12-22' },
+      { ...row, d: '2026-12-24' },
+      { ...row, d: 'unknown' },
+    ]
+    snap.accounts.antigravity[0].buckets[0].usedPercent = 100
+    snap.accounts.antigravity[0].buckets[2].usedPercent = 100
+    snap.accounts.codex[0].buckets[1].usedPercent = 99
+    const summary = buildQuotaSummary(snap, { nowMs })
+
+    assert.equal(summary.text, '今日 76.8M · $23.5')
+    assert.equal(summary.tone, 'neutral')
+    assert.equal(summary.minRemainingPercent, null)
+    assert.match(summary.tooltip, /今日总吞吐 76.8M Token · 17 次调用 · 参考价 \$23\.50/)
+    assert.match(summary.tooltip, /AG 66.2M \/ CX 10.6M/)
+    assert.match(summary.tooltip, /主账号周剩余 AG 71% \/ CX 1%/)
+    assert.doesNotMatch(summary.tooltip, /近 24h/)
+    assert.ok(summary.tooltip.includes(snap.generatedAt))
+    assert.match(summary.tooltip, /点击立即刷新$/)
+  })
+
+  test('shows only usage when the price is missing or zero, and supports either provider alone', () => {
+    const snap = makeFixtureSnapshot()
+    snap.accounts.codex = []
+    snap.rows[0].p = 0
+    const ag = buildQuotaSummary(snap, { statusBarMode: 'today', nowMs })
+    assert.equal(ag.text, '今日 512K')
+    assert.match(ag.tooltip, /AG 512K \/ CX 0/)
+    assert.match(ag.tooltip, /主账号周剩余 AG 71%\n/)
+    snap.rows[0] = { ...snap.rows[0], s: 'codex', p: 0.09 }
+    snap.accounts.antigravity = []
+    snap.hasUnpriced = true
+    snap.unpricedModels = [snap.rows[0].m]
+    const cx = buildQuotaSummary(snap, { nowMs })
+    assert.equal(cx.text, '今日 512K')
+    assert.match(cx.tooltip, /AG 0 \/ CX 512K/)
+    assert.match(cx.tooltip, /未定价/)
+    assert.doesNotMatch(cx.tooltip, /周剩余/)
+    snap.unpricedModels = ['other model']
+    assert.equal(buildQuotaSummary(snap).text, '今日 512K · $0.09')
+  })
+
+  test('distinguishes an idle day with zero usage from no snapshot and no hourly support', () => {
+    const snap = makeFixtureSnapshot({ today: '2026-12-24', hourlyRows: [] })
+    const idle = buildQuotaSummary(snap)
+    assert.equal(idle.text, '今日 0')
+    assert.equal(idle.tone, 'neutral')
+    assert.match(idle.tooltip, /0 次调用/)
+    assert.match(idle.tooltip, /近 24h 总吞吐 0 Token/)
+    assert.equal(buildQuotaSummary(null).text, '今日 --')
+    assert.equal(buildQuotaSummary(null, { loading: true }).tone, 'neutral')
+  })
+
+  test('24h crosses midnight and includes only the snapshot hour plus 23 previous Shanghai hours', () => {
+    const snap = makeFixtureSnapshot({ generatedAtEpochMs: Date.parse('2026-12-22T18:17:00Z') })
+    const hours = ['2026-12-22 02', '2026-12-22 03', '2026-12-22 23', '2026-12-23 00', '2026-12-23 02', '2026-12-23 03']
+    snap.hourlyRows = hours.map((h, index) => ({
+      ...snap.rows[0], h, hr: Number(h.slice(-2)), d: h.slice(0, 10),
+      i: 2 ** index, k: 1, o: 2, t: 999, p: 0,
+    }))
+    const summary = buildQuotaSummary(snap, { nowMs })
+    assert.equal(summary.text, '今日 512K · $0.24')
+    assert.match(summary.tooltip, /近 24h 总吞吐 42 Token/)
+    snap.rows = []
+    assert.equal(buildQuotaSummary(snap).text, '今日 30')
+    snap.truncatedHourlyRows = true
+    assert.match(buildQuotaSummary(snap).tooltip, /近 24h 总吞吐 42 Token（部分记录）/)
+  })
+
+  test('only a failed fetch changes tone, retaining the refresh action and bounded UTF-16 strings', () => {
+    const long = '🚀'.repeat(300)
+    const options = { nowMs, lastError: long, sourceLabel: long }
+    const failed = buildQuotaSummary(null, options)
+    assert.equal(failed.tone, 'danger')
+    assert.match(failed.text, /拉取失败/)
+    assert.match(failed.tooltip, /错误/)
+    const snap = makeFixtureSnapshot({ generatedAt: long, hourlyRows: [], generatedAtEpochMs: nowMs })
+    snap.accounts.antigravity[0].buckets[1].usedPercent = 100
+    const stale = buildQuotaSummary(snap, options)
+    assert.equal(stale.text, '今日 512K · $0.24 !')
+    assert.equal(stale.tone, 'warning')
+    assert.match(stale.tooltip, /主账号周剩余 AG 0%/)
+    assert.match(stale.tooltip, /显示缓存/)
+    snap.rows[0].i = 1e100
+    snap.rows[0].p = 1e100
+    for (const summary of [failed, stale, buildQuotaSummary(snap, options)]) {
+      assert.ok(summary.text.length <= 64)
+      assert.ok(summary.tooltip.length <= 256)
+      assert.match(summary.tooltip, /点击立即刷新$/)
+      assert.doesNotMatch(summary.tooltip, /[\uD800-\uDFFF\uFFFD]/u)
+    }
   })
 })

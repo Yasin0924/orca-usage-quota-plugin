@@ -44,6 +44,7 @@ const DEFAULT_SETTINGS: PublicPluginSettings = {
   httpUrl: '',
   localCommand: 'python3 /opt/orca-agent-tools/agy-usage-stats.py --json',
   refreshIntervalMinutes: 5,
+  statusBarMode: 'today',
   defaultQuotaMode: 'rem',
 }
 
@@ -141,6 +142,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<PublicPluginSettings> 
     httpUrl,
     localCommand,
     refreshIntervalMinutes,
+    statusBarMode,
     defaultQuotaMode,
   ] = await Promise.all([
     orca.settings.get('sourceMode'),
@@ -151,6 +153,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<PublicPluginSettings> 
     orca.settings.get('httpUrl'),
     orca.settings.get('localCommand'),
     orca.settings.get('refreshIntervalMinutes'),
+    orca.settings.get('statusBarMode'),
     orca.settings.get('defaultQuotaMode'),
   ])
 
@@ -168,6 +171,9 @@ async function readSettings(orca: OrcaWorkerApi): Promise<PublicPluginSettings> 
       120,
       DEFAULT_SETTINGS.refreshIntervalMinutes
     ),
+    statusBarMode: statusBarMode === 'quota' || statusBarMode === 'off'
+      ? statusBarMode
+      : DEFAULT_SETTINGS.statusBarMode,
     defaultQuotaMode: asQuotaMode(defaultQuotaMode, DEFAULT_SETTINGS.defaultQuotaMode),
   }
 }
@@ -235,18 +241,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     return describeSource(settings)
   }
 
-  function buildState(): PluginStateResponse {
-    const sourceLabel = currentSourceLabel()
-    const summary = buildQuotaSummary(snapshot, {
+  function currentSummary(sourceLabel = currentSourceLabel()) {
+    return buildQuotaSummary(snapshot, {
       nowMs: now(),
+      statusBarMode: settings.statusBarMode,
       sourceLabel,
       lastError,
       loading,
     })
+  }
+
+  function buildState(): PluginStateResponse {
+    const sourceLabel = currentSourceLabel()
     return {
       version,
       snapshot,
-      summary,
+      summary: currentSummary(sourceLabel),
       prefs: { ...prefs },
       settings: { ...settings },
       status: {
@@ -269,12 +279,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   function buildLightEvent(needsRefetch: boolean): UsageUpdatedEvent {
     const sourceLabel = currentSourceLabel()
-    const summary = buildQuotaSummary(snapshot, {
-      nowMs: now(),
-      sourceLabel,
-      lastError,
-      loading,
-    })
+    const summary = currentSummary(sourceLabel)
     return {
       version,
       loading,
@@ -294,13 +299,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function syncStatusBar(): Promise<void> {
     if (disposed) return
     if (!orca.host.has('statusBar.update')) return
-    const summary = buildQuotaSummary(snapshot, {
-      nowMs: now(),
-      sourceLabel: currentSourceLabel(),
-      lastError,
-      loading,
-    })
+    const summary = settings.statusBarMode === 'off' ? null : currentSummary()
     try {
+      if (!summary) {
+        await orca.host.call('statusBar.update', { id: STATUS_BAR_ITEM_ID, visible: false })
+        return
+      }
       await orca.host.call('statusBar.update', {
         id: STATUS_BAR_ITEM_ID,
         text: summary.text,

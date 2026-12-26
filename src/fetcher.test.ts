@@ -19,6 +19,7 @@ const BASE_SETTINGS: PublicPluginSettings = {
   httpUrl: '',
   localCommand: 'python3 /opt/orca-agent-tools/agy-usage-stats.py --json',
   refreshIntervalMinutes: 5,
+  statusBarMode: 'today',
   defaultQuotaMode: 'rem',
 }
 

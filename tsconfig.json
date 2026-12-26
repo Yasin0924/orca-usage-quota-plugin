@@ -2,6 +2,7 @@
   "extends": "./.orca/types/tsconfig.json",
   "compilerOptions": {
     "allowImportingTsExtensions": true,
+    "allowJs": true,
     "noEmit": true
   },
   "include": [

@@ -1,8 +1,11 @@
+import usageRanges from '../panel/ranges.js'
 import type {
   AccountQuota,
   QuotaBucket,
   QuotaSummary,
+  StatusBarMode,
   StatusTone,
+  UsageRow,
   UsageSnapshot,
 } from './protocol.ts'
 
@@ -104,6 +107,7 @@ function formatTooltipBucket(label: string, bucket: ComputedBucket | null): stri
 }
 
 // Orca measures statusBar.update strings in UTF-16 code units.
+const TEXT_LIMIT = 64
 const TOOLTIP_LIMIT = 256
 
 function shortLine(value: string, limit: number): string {
@@ -137,8 +141,88 @@ function accountLine(acc: AccountQuota, nowMs: number): string {
   return `${ag ? 'AGY' : 'CX'} ${acc.active ? '★ ' : ''}${shortLine(acc.email, 28)}: ${detail}`
 }
 
+function hiddenQuotaAlerts(
+  account: AccountQuota | undefined,
+  visible: ReadonlyMap<string, number>,
+  nowMs: number
+): string[] {
+  if (!account) return []
+  const alerts: string[] = []
+  const provider = account.provider === 'gemini' ? 'AG' : 'CX'
+  for (const raw of account.buckets) {
+    if (visible.has(raw.id) || raw.usedPercent === null) continue
+    const b = computeBucket(raw, nowMs)
+    if (b.expired || getStatusBarTone(b.remainingPercent) !== 'danger') continue
+    const name = b.id === '3p-5h' ? '3P-5h' : b.id === '3p-weekly' ? '3P-周' : shortLine(b.id, 16)
+    alerts.push(`${provider} ${name} 剩${b.remainingPercent}%`)
+  }
+  return alerts
+}
+
+const compact = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+})
+
+function formatCompact(value: number): string {
+  return value >= 1e15 ? value.toExponential(1) : compact.format(value)
+}
+
+function throughput(row: UsageRow): number {
+  return row.i + row.k + row.o
+}
+
+function formatPrice(price: number, digits: number): string {
+  if (price > 0 && price < 0.01) return '<$0.01'
+  return '$' + (price >= 1e9 ? formatCompact(price) : price.toFixed(digits))
+}
+
+function todayUsage(snapshot: UsageSnapshot) {
+  let rows = snapshot.rows.filter((r) => r.d === snapshot.today)
+  // Use the same 24 Shanghai hour buckets as the panel, anchored at snapshot generation.
+  const recent = snapshot.hourlyRows && usageRanges.selectUsage(snapshot, '24h', 'all')
+  let last24h: number | null = null
+  if (recent?.hourly) {
+    const hours: UsageRow[] = recent.rows
+    last24h = hours.reduce((sum, row) => sum + throughput(row), 0)
+    // Storage trimming prioritizes hourly data. Never add it to the daily totals.
+    if (!rows.length || (snapshot.truncatedRows && !snapshot.truncatedHourlyRows)) {
+      const todayHours = hours.filter((r) => r.d === snapshot.today)
+      if (todayHours.length) rows = todayHours
+    }
+  }
+
+  let ag = 0
+  let cx = 0
+  let calls = 0
+  let price = 0
+  const unpricedModels = new Set(snapshot.unpricedModels)
+  let unpriced = snapshot.hasUnpriced && !unpricedModels.size
+  for (const row of rows) {
+    if (row.s === 'gemini') ag += throughput(row)
+    else cx += throughput(row)
+    calls += row.c
+    price += row.p
+    if (unpricedModels.has(row.m)) unpriced = true
+  }
+
+  const total = formatCompact(ag + cx)
+  const showPrice = ag + cx > 0 && price > 0 && !unpriced
+  const text = `今日 ${total}` + (showPrice ? ` · ${formatPrice(price, price < 1 ? 2 : 1)}` : '')
+  const reference = unpriced ? '参考价不完整（含未定价模型）' : `参考价 ${formatPrice(price, 2)}`
+  const lines = [
+    `今日总吞吐 ${total} Token · ${calls} 次调用 · ${reference}`,
+    `AG ${formatCompact(ag)} / CX ${formatCompact(cx)}`,
+  ]
+  if (last24h !== null) {
+    lines.push(`近 24h 总吞吐 ${formatCompact(last24h)} Token${snapshot.truncatedHourlyRows ? '（部分记录）' : ''}`)
+  }
+  return { text, lines }
+}
+
 export interface BuildSummaryOptions {
   nowMs?: number
+  statusBarMode?: StatusBarMode
   sourceLabel?: string
   lastError?: string | null
   loading?: boolean
@@ -149,46 +233,24 @@ export function buildQuotaSummary(
   options: BuildSummaryOptions = {}
 ): QuotaSummary {
   const nowMs = options.nowMs ?? Date.now()
-  const sourceLabel = options.sourceLabel ?? ''
-  const lastError = options.lastError ?? null
-  const loading = Boolean(options.loading)
+  const { sourceLabel, lastError, loading } = options
+  // Hidden items still have a useful summary for the refresh command and panel.
+  const showQuota = options.statusBarMode === 'quota'
+  const action = loading ? '正在刷新…' : '点击立即刷新'
 
   if (!snapshot) {
-    if (loading) {
-      return {
-        text: '额度刷新中…',
-        tooltip: 'AI 用量与额度：正在拉取最新数据…',
-        tone: 'neutral',
-        minRemainingPercent: null,
-        activeAgEmail: null,
-        activeCxEmail: null,
-        activeAg5hRem: null,
-        activeAgWeeklyRem: null,
-        activeCx5hRem: null,
-        activeCxWeeklyRem: null,
-      }
-    }
-    if (lastError) {
-      return {
-        text: '额度拉取失败',
-        tooltip: statusTooltip(
-          ['AI 用量与额度拉取失败', `错误：${shortLine(lastError, 160)}`, `来源：${sourceLabel || '未配置'}`],
-          '点击重试，或在设置中检查数据源配置'
-        ),
-        tone: 'danger',
-        minRemainingPercent: null,
-        activeAgEmail: null,
-        activeCxEmail: null,
-        activeAg5hRem: null,
-        activeAgWeeklyRem: null,
-        activeCx5hRem: null,
-        activeCxWeeklyRem: null,
-      }
-    }
+    const label = showQuota ? '额度' : '用量'
+    const error = loading ? null : lastError
+    const placeholder = showQuota ? '额度 --' : '今日 --'
     return {
-      text: '额度未配置',
-      tooltip: 'AI 用量与额度：尚未获取数据，点击刷新或在设置中配置 SSH / HTTP / 本机命令',
-      tone: 'neutral',
+      text: error ? `${label}拉取失败` : loading ? `${label}刷新中…` : placeholder,
+      tooltip: error
+        ? statusTooltip(
+            ['AI 用量与额度拉取失败', `错误：${shortLine(error, 160)}`, `来源：${sourceLabel || '未配置'}`],
+            action
+          )
+        : loading ? 'AI 用量与额度：正在拉取最新数据…' : `尚未获取数据，${action}或在设置中配置数据源`,
+      tone: error ? 'danger' : 'neutral',
       minRemainingPercent: null,
       activeAgEmail: null,
       activeCxEmail: null,
@@ -203,70 +265,64 @@ export function buildQuotaSummary(
   const cxList = validAccounts(snapshot.accounts?.codex)
   const activeAg = pickPrimaryAccount(agList)
   const activeCx = pickPrimaryAccount(cxList)
-
   const ag5h = findBucket(activeAg, 'gemini-5h', nowMs)
   const agWk = findBucket(activeAg, 'gemini-weekly', nowMs)
-  const ag3p5h = findBucket(activeAg, '3p-5h', nowMs)
-  const ag3pWk = findBucket(activeAg, '3p-weekly', nowMs)
   const cx5h = findBucket(activeCx, 'codex-5h', nowMs)
   const cxWk = findBucket(activeCx, 'codex-weekly', nowMs)
+  const updated = `更新于 ${shortLine(snapshot.generatedAt, 32)}`
+  let text: string
+  let lines: string[]
+  let minRemainingPercent: number | null = null
 
-  // Compute minimum active remaining % for status bar alert tone
-  const activeRems: number[] = []
-  for (const b of [ag5h, agWk, ag3p5h, ag3pWk, cx5h, cxWk]) {
-    if (b && !b.expired) activeRems.push(b.remainingPercent)
-  }
-  const minRemainingPercent = activeRems.length > 0 ? Math.min(...activeRems) : null
+  if (showQuota) {
+    const visible = new Map<string, number>()
+    const segments: string[] = []
+    function addSegment(provider: string, buckets: [string, ComputedBucket | null][]) {
+      const parts = []
+      for (const [name, bucket] of buckets) {
+        if (!bucket) continue
+        parts.push(formatShortBucket(name, bucket))
+        if (!bucket.expired) visible.set(bucket.id, bucket.remainingPercent)
+      }
+      if (parts.length) segments.push(`${provider} ${parts.join(' · ')}`)
+    }
 
-  // Compact status bar capsule text: e.g. "AG 5h 70% · 周 71% | CX 5h 95%"
-  const segments: string[] = []
-  const agParts = [formatShortBucket('5h', ag5h), formatShortBucket('周', agWk)].filter(
-    (s): s is string => Boolean(s)
-  )
-  if (agParts.length > 0) {
-    segments.push(`AG ${agParts.join(' · ')}`)
-  }
+    addSegment('AG', [['5h', ag5h], ['周', agWk]])
+    const showCxWeek = !cx5h || (cxWk && !cxWk.expired && cxWk.remainingPercent <= 40)
+    addSegment('CX', [['5h', cx5h], ['周', showCxWeek ? cxWk : null]])
+    text = segments.join(' | ') || '额度 --'
+    if (visible.size) minRemainingPercent = Math.min(...visible.values())
 
-  const cxParts: string[] = []
-  const cx5hStr = formatShortBucket('5h', cx5h)
-  const cxWkStr = formatShortBucket('周', cxWk)
-  if (cx5hStr) cxParts.push(cx5hStr)
-  // Include Codex weekly in capsule when 5h is absent OR weekly is tighter/noteworthy (<= 40%)
-  if (cxWkStr && (!cx5hStr || (cxWk && !cxWk.expired && cxWk.remainingPercent <= 40))) {
-    cxParts.push(cxWkStr)
-  }
-  if (cxParts.length > 0) {
-    segments.push(`CX ${cxParts.join(' · ')}`)
-  }
-
-  let text = segments.length > 0 ? segments.join(' | ') : '额度 --'
-  if (lastError) {
-    text = `${text} !`
-  }
-
-  // Tone: critical remaining % takes priority; otherwise stale error raises to warning
-  let tone = getStatusBarTone(minRemainingPercent)
-  if (lastError && tone === 'neutral') {
-    tone = 'warning'
+    lines = [`${updated} · AGY ${agList.length} / CX ${cxList.length}`]
+    const hiddenLow = [
+      ...hiddenQuotaAlerts(activeAg, visible, nowMs),
+      ...hiddenQuotaAlerts(activeCx, visible, nowMs),
+    ]
+    if (hiddenLow.length) lines.push(`未展示的低额度：${shortLine(hiddenLow.join(' / '), 80)}`)
+    if (activeAg) lines.push(accountLine(activeAg, nowMs))
+    if (activeCx) lines.push(accountLine(activeCx, nowMs))
+  } else {
+    const usage = todayUsage(snapshot)
+    text = usage.text
+    lines = usage.lines
+    const weekly = [formatShortBucket('AG', agWk), formatShortBucket('CX', cxWk)].filter(Boolean)
+    if (weekly.length) lines.push(`主账号周剩余 ${weekly.join(' / ')}`)
+    lines.push(updated)
   }
 
-  // Keep both primary accounts ahead of source details and inactive accounts.
-  const lines = [
-    `更新于 ${shortLine(snapshot.generatedAt, 24)} · AGY ${agList.length} / CX ${cxList.length}`,
-  ]
-  if (activeAg) lines.push(accountLine(activeAg, nowMs))
-  if (activeCx) lines.push(accountLine(activeCx, nowMs))
   if (lastError) lines.push(`错误：${shortLine(lastError, 160)}`)
-  if (sourceLabel) lines.push(`来源：${sourceLabel}`)
-  for (const acc of [...agList, ...cxList]) {
-    if (acc !== activeAg && acc !== activeCx) lines.push(accountLine(acc, nowMs))
+  if (showQuota) {
+    if (sourceLabel) lines.push(`来源：${sourceLabel}`)
+    for (const acc of [...agList, ...cxList]) {
+      if (acc !== activeAg && acc !== activeCx) lines.push(accountLine(acc, nowMs))
+    }
   }
-  const action = loading ? '正在刷新…' : lastError ? '刷新失败，显示缓存 · 点击重试' : '点击立即刷新'
-
+  const tone = getStatusBarTone(minRemainingPercent)
+  const suffix = lastError ? ' !' : ''
   return {
-    text,
-    tooltip: statusTooltip(lines, action),
-    tone,
+    text: shortLine(text, TEXT_LIMIT - suffix.length) + suffix,
+    tooltip: statusTooltip(lines, lastError ? `刷新失败，显示缓存 · ${action}` : action),
+    tone: lastError && tone === 'neutral' ? 'warning' : tone,
     minRemainingPercent,
     activeAgEmail: activeAg?.email ?? null,
     activeCxEmail: activeCx?.email ?? null,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ProcessRunner } from './fetcher.ts'
 import type { PluginStateResponse, UsageUpdatedEvent } from './protocol.ts'
@@ -239,7 +240,10 @@ describe('trusted-worker integration', () => {
       }
     }
     __setWorkerRuntimeOptionsForTest({ skipInitialRefresh: true, now: () => 1_800_000_000_000 })
-    const harness = createMockWorkerHarness({ storage: { cachedSnapshotV1: { snapshot } } })
+    const harness = createMockWorkerHarness({
+      settings: { statusBarMode: 'quota' },
+      storage: { cachedSnapshotV1: { snapshot } },
+    })
     activate(harness.orca)
     await harness.request('usage.getState')
     const call = harness.hostCalls.find((c) => c.method === 'statusBar.update')
@@ -249,6 +253,62 @@ describe('trusted-worker integration', () => {
     assert.ok(text.length <= 64)
     assert.ok(tooltip.length <= 256)
     assert.doesNotMatch(tooltip, /[\uD800-\uDFFF\uFFFD]/u)
+  })
+
+  test('off stays hidden through a refresh, and mode changes immediately reuse cached data', async () => {
+    let runs = 0
+    const processRunner: ProcessRunner = {
+      async run() {
+        runs++
+        return {
+          stdout: sampleRawPayload(90), stderr: '', exitCode: 0, signal: null,
+          timedOut: false, aborted: false,
+        }
+      },
+    }
+    __setWorkerRuntimeOptionsForTest({
+      fetcherDeps: { processRunner },
+      skipInitialRefresh: true,
+      now: () => 1_800_000_000_000,
+    })
+    const harness = createMockWorkerHarness({
+      settings: { statusBarMode: 'off', refreshIntervalMinutes: 0 },
+    })
+    const updates = () => harness.hostCalls.filter((c) => c.method === 'statusBar.update')
+    const hidden = { id: 'quota-summary', visible: false }
+    activate(harness.orca)
+    const initial = await harness.request<PluginStateResponse>('usage.getState')
+    assert.equal(initial.settings.statusBarMode, 'off')
+    assert.deepEqual(updates()[0].params, hidden)
+    await harness.command('usage-quota.refresh')
+    for (const call of updates()) assert.deepEqual(call.params, hidden)
+
+    for (const [mode, text, tone] of [
+      ['quota', 'AG 5h 10% · 周 71% | CX 5h 95%', 'danger'],
+      ['today', '今日 103.2K · $0.06', 'neutral'],
+      ['off', '', ''],
+      ['invalid', '今日 103.2K · $0.06', 'neutral'],
+    ]) {
+      const before = updates().length
+      harness.changeSetting('statusBarMode', mode)
+      await setImmediate()
+      assert.equal(updates().length, before + 1)
+      const state = await harness.request<PluginStateResponse>('usage.getState')
+      assert.equal(state.settings.statusBarMode, mode === 'invalid' ? 'today' : mode)
+      const last = updates().at(-1)!.params
+      if (mode === 'off') {
+        assert.deepEqual(last, hidden)
+      } else {
+        assert.deepEqual(last, { id: 'quota-summary', visible: true, text, tone, tooltip: state.summary.tooltip })
+        assert.equal(state.summary.text, text)
+        assert.equal(state.summary.tone, tone)
+        const event = harness.posts.at(-1)!.payload as UsageUpdatedEvent
+        assert.equal(event.statusText, text)
+        assert.equal(event.tone, tone)
+      }
+    }
+    assert.equal(runs, 1)
+    assert.deepEqual(harness.logs, [])
   })
 
   test('persists all eight ranges in uiPrefsV1 and restores the selection on startup', async () => {
@@ -303,9 +363,10 @@ describe('trusted-worker integration', () => {
     ])
 
     assert.equal(runCount, 1)
-    assert.equal(r1.summary.text, 'AG 5h 70% · 周 71% | CX 5h 95%')
+    assert.equal(r1.settings.statusBarMode, 'today')
+    assert.equal(r1.summary.text, '今日 103.2K · $0.06')
     assert.equal(r2.summary.text, r1.summary.text)
-    assert.equal(r3, '已刷新：AG 5h 70% · 周 71% | CX 5h 95%')
+    assert.equal(r3, '已刷新：今日 103.2K · $0.06')
 
     // Cached snapshot persisted in orca.storage
     assert.ok(harness.storage.has('cachedSnapshotV1'))
@@ -315,7 +376,7 @@ describe('trusted-worker integration', () => {
     assert.ok(sbCalls.length >= 2)
     const lastSb = sbCalls[sbCalls.length - 1].params as { id: string; text: string; tone: string }
     assert.equal(lastSb.id, 'quota-summary')
-    assert.equal(lastSb.text, 'AG 5h 70% · 周 71% | CX 5h 95%')
+    assert.equal(lastSb.text, '今日 103.2K · $0.06')
     assert.equal(lastSb.tone, 'neutral')
 
     // Every panels.post event must be lightweight (< 2 KiB, never embedding full snapshot)

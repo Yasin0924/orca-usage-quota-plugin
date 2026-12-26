@@ -4,6 +4,7 @@ export const RANGE_FILTERS = ['today', '24h', '7', '14', '30', 'this_month', 'la
 export type RangeFilter = (typeof RANGE_FILTERS)[number]
 export type MetricKind = 'total' | 'io' | 'calls'
 export type QuotaMode = 'rem' | 'used'
+export type StatusBarMode = 'today' | 'quota' | 'off'
 export type SourceMode = 'ssh' | 'http' | 'local'
 export type StatusTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 export type SecretProtection = 'os-keyring' | 'unavailable'
@@ -108,6 +109,7 @@ export interface PublicPluginSettings {
   httpUrl: string
   localCommand: string
   refreshIntervalMinutes: number
+  statusBarMode: StatusBarMode
   defaultQuotaMode: QuotaMode
 }
 
