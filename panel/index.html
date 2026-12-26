@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AI 用量与额度</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="uqm-shell" id="shell">
+      <div class="uqm-app" id="app">
+        <!-- Sticky Top Status Bar & Filters -->
+        <header class="uqm-topbar">
+          <div class="uqm-topbar-row">
+            <div class="uqm-brand">
+              <span class="uqm-source-badge" id="sourceBadge">连接中…</span>
+              <span class="uqm-updated" id="updatedLabel">读取缓存…</span>
+            </div>
+            <button
+              type="button"
+              class="uqm-refresh-btn"
+              id="refreshBtn"
+              title="立即刷新用量与剩余额度"
+            >
+              <svg class="uqm-icon-spin" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+              <span id="refreshBtnText">刷新</span>
+            </button>
+          </div>
+
+          <div class="uqm-filter-row">
+            <div class="uqm-seg" id="providerSeg" role="group" aria-label="提供方筛选">
+              <button type="button" data-provider="all" class="active">全部</button>
+              <button type="button" data-provider="gemini">Gemini</button>
+              <button type="button" data-provider="codex">Codex</button>
+            </div>
+            <div class="uqm-seg" id="rangeSeg" role="group" aria-label="时间范围">
+              <button type="button" data-range="today">当天</button>
+              <button type="button" data-range="24h">24小时</button>
+              <button type="button" data-range="7">7D</button>
+              <button type="button" data-range="14">14D</button>
+              <button type="button" data-range="30" class="active">30D</button>
+              <button type="button" data-range="this_month">本月</button>
+              <button type="button" data-range="last_month">上月</button>
+              <button type="button" data-range="all">全部</button>
+            </div>
+          </div>
+        </header>
+
+        <!-- Error / Stale Banner -->
+        <div class="uqm-alert uqm-hidden" id="errorBanner" role="alert">
+          <div class="uqm-alert-head">
+            <strong id="errorTitle">最近一次刷新失败</strong>
+            <button type="button" class="uqm-link-btn" id="retryBtn">重试</button>
+          </div>
+          <div class="uqm-alert-msg" id="errorMsg"></div>
+          <div class="uqm-alert-hint" id="errorHint"></div>
+        </div>
+
+        <!-- Empty / Setup Onboarding Card -->
+        <section class="uqm-card uqm-setup uqm-hidden" id="setupCard">
+          <h2 class="uqm-setup-title">尚未获取到用量与额度数据</h2>
+          <p class="uqm-setup-desc">
+            请在 <strong>Orca Settings → Plugins → AI 用量与额度看板</strong> 中配置数据来源，然后点击「立即拉取」：
+          </p>
+          <div class="uqm-setup-modes">
+            <div class="uqm-setup-item">
+              <div class="uqm-setup-mode-head">
+                <span class="uqm-tag">推荐</span>
+                <strong>SSH 远程模式（默认）</strong>
+              </div>
+              <p>通过桌面端本地 <code>ssh</code> 免密拉取远端 <code>agy-usage-stats.py --json</code>：</p>
+              <ul>
+                <li><code>sourceMode</code>: <code>ssh</code></li>
+                <li><code>sshTarget</code>: <code>~/.ssh/config</code> 别名（如 <code>my-orca-server</code>）或 <code>user@host</code></li>
+                <li><code>sshPort</code>: <code>22</code>（设 <code>0</code> 跟随 SSH config）</li>
+              </ul>
+            </div>
+            <div class="uqm-setup-item">
+              <div class="uqm-setup-mode-head">
+                <strong>HTTP 只读模式</strong>
+              </div>
+              <p>指向只读 JSON 接口（如 <code>https://host/usage.json</code>）；Bearer Token 可直接存入系统密钥链。</p>
+            </div>
+            <div class="uqm-setup-item">
+              <div class="uqm-setup-mode-head">
+                <strong>本机命令模式</strong>
+              </div>
+              <p>将 <code>sourceMode</code> 设为 <code>local</code>，执行本机 <code>python3 /opt/orca-agent-tools/agy-usage-stats.py --json</code>。</p>
+            </div>
+          </div>
+          <div class="uqm-setup-actions">
+            <button type="button" class="uqm-primary-btn" id="setupRefreshBtn">立即拉取数据</button>
+          </div>
+        </section>
+
+        <!-- Main Dashboard Content -->
+        <main class="uqm-main uqm-hidden" id="dashboardMain">
+          <div class="uqm-card-desc uqm-hidden" id="rangeNotice" role="status"></div>
+          <!-- 1. Core KPI Overview (2x2) -->
+          <section class="uqm-kpi-grid" id="kpiSection" aria-label="核心指标">
+            <div class="uqm-card uqm-kpi">
+              <div class="uqm-kpi-top">
+                <span class="uqm-kpi-label">总吞吐 Token</span>
+                <span class="uqm-kpi-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/></svg>
+                </span>
+              </div>
+              <div class="uqm-kpi-val" id="kpiTotal">-</div>
+              <div class="uqm-kpi-sub" id="kpiTotalSub">-</div>
+            </div>
+
+            <div class="uqm-card uqm-kpi">
+              <div class="uqm-kpi-top">
+                <span class="uqm-kpi-label">未缓存输入</span>
+                <span class="uqm-kpi-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                </span>
+              </div>
+              <div class="uqm-kpi-val" id="kpiUncached">-</div>
+              <div class="uqm-kpi-sub" id="kpiUncachedSub">-</div>
+            </div>
+
+            <div class="uqm-card uqm-kpi">
+              <div class="uqm-kpi-top">
+                <span class="uqm-kpi-label">缓存命中率</span>
+                <span class="uqm-kpi-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+                </span>
+              </div>
+              <div class="uqm-kpi-val" id="kpiCache">-</div>
+              <div class="uqm-kpi-sub" id="kpiCacheSub">-</div>
+            </div>
+
+            <div class="uqm-card uqm-kpi">
+              <div class="uqm-kpi-top">
+                <span class="uqm-kpi-label">API 参考价</span>
+                <span class="uqm-kpi-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v10"/><path d="M15 9.5c0-1.1-1.3-2-3-2s-3 .9-3 2 1.3 2 3 2 3 .9 3 2-1.3 2-3 2-3-.9-3-2"/></svg>
+                </span>
+              </div>
+              <div class="uqm-kpi-val" id="kpiCost">-</div>
+              <div class="uqm-kpi-sub" id="kpiCostSub">-</div>
+            </div>
+          </section>
+
+          <!-- Provider Split Strip (only in All mode) -->
+          <section class="uqm-card uqm-split-strip" id="splitStrip">
+            <div class="uqm-split-top">
+              <span class="uqm-dot-item"><span class="uqm-dot" id="dotGem"></span><span id="splitGemTxt">Gemini: -</span></span>
+              <span class="uqm-dot-item"><span class="uqm-dot" id="dotCdx"></span><span id="splitCdxTxt">Codex: -</span></span>
+            </div>
+            <div class="uqm-split-bar">
+              <div id="splitGemBar"></div>
+              <div id="splitCdxBar"></div>
+            </div>
+          </section>
+
+          <!-- 2. Usage Trend Bar Chart (Inline SVG) -->
+          <section class="uqm-card" id="trendSection">
+            <div class="uqm-card-head">
+              <div class="uqm-card-title-wrap">
+                <h2 class="uqm-card-title" id="trendTitle">每日用量趋势</h2>
+                <p class="uqm-card-desc" id="trendDesc"></p>
+              </div>
+              <div class="uqm-seg uqm-seg-sm" id="metricSeg" role="group" aria-label="柱状图指标">
+                <button type="button" data-metric="total" class="active">总 Token</button>
+                <button type="button" data-metric="io">新入+出</button>
+                <button type="button" data-metric="calls">调用</button>
+              </div>
+            </div>
+            <div class="uqm-bar-legend" id="barLegend"></div>
+            <div class="uqm-bar-wrap" id="barWrap">
+              <svg class="uqm-bar-svg" id="barSvg" role="img" aria-labelledby="trendTitle trendDesc"></svg>
+            </div>
+          </section>
+
+          <!-- 3. Heatmap + Token Distribution -->
+          <div class="uqm-two-col" id="activitySection">
+            <section class="uqm-card" id="heatmapSection">
+              <div class="uqm-card-head">
+                <div class="uqm-card-title-wrap">
+                  <h2 class="uqm-card-title">近 42 天强度</h2>
+                  <p class="uqm-card-desc" id="hmDesc">综合 Token 活动热力图</p>
+                </div>
+                <span class="uqm-pill" id="bestDayPill">峰值: -</span>
+              </div>
+              <div class="uqm-hm-grid" id="hmGrid"></div>
+              <div class="uqm-hm-foot">
+                <span id="hmStart">-</span>
+                <span class="uqm-hm-legend">
+                  <span>少</span>
+                  <span class="uqm-hm-swatch hm-0"></span>
+                  <span class="uqm-hm-swatch hm-1"></span>
+                  <span class="uqm-hm-swatch hm-2"></span>
+                  <span class="uqm-hm-swatch hm-3"></span>
+                  <span class="uqm-hm-swatch hm-4"></span>
+                  <span>多</span>
+                </span>
+                <span id="hmEnd">-</span>
+              </div>
+            </section>
+
+            <section class="uqm-card" id="tokenDistSection">
+              <div class="uqm-card-head">
+                <div class="uqm-card-title-wrap">
+                  <h2 class="uqm-card-title">Token 构成</h2>
+                  <p class="uqm-card-desc">新输入、输出与缓存占比</p>
+                </div>
+                <span class="uqm-pill" id="thinkPill">- 推理</span>
+              </div>
+              <div class="uqm-dist-bar">
+                <div class="uqm-dist-seg dist-in" id="segIn"></div>
+                <div class="uqm-dist-seg dist-out" id="segOut"></div>
+                <div class="uqm-dist-seg dist-cache" id="segCache"></div>
+              </div>
+              <div class="uqm-dist-legend">
+                <span class="uqm-dot-item"><span class="uqm-dot dist-in"></span><span id="legIn">新输入: -</span></span>
+                <span class="uqm-dot-item"><span class="uqm-dot dist-out"></span><span id="legOut">输出: -</span></span>
+                <span class="uqm-dot-item"><span class="uqm-dot dist-cache"></span><span id="legCache">缓存: -</span></span>
+              </div>
+            </section>
+          </div>
+
+          <!-- 4. Bot / Workspace Ranking & Model Distribution -->
+          <div class="uqm-two-col-eq" id="rankingSection">
+            <section class="uqm-card" id="botRankingSection">
+              <div class="uqm-card-head">
+                <div class="uqm-card-title-wrap">
+                  <h2 class="uqm-card-title">Bot / 工作区排行</h2>
+                  <p class="uqm-card-desc">按归属 Bot 与研发项目聚合</p>
+                </div>
+                <span class="uqm-pill" id="botCountPill">- 来源</span>
+              </div>
+              <div class="uqm-rank-list" id="botList"></div>
+            </section>
+
+            <section class="uqm-card" id="modelRankingSection">
+              <div class="uqm-card-head">
+                <div class="uqm-card-title-wrap">
+                  <h2 class="uqm-card-title">模型消耗分布</h2>
+                  <p class="uqm-card-desc">按模型聚合 Token 与调用次数</p>
+                </div>
+                <span class="uqm-pill" id="modelCountPill">- 模型</span>
+              </div>
+              <div class="uqm-rank-list" id="modelList"></div>
+            </section>
+          </div>
+
+          <!-- 5. History Details (Responsive: compact 2-row list <560px, full table >=560px) -->
+          <section class="uqm-card" id="historySection">
+            <div class="uqm-card-head uqm-history-head">
+              <div class="uqm-card-title-wrap">
+                <h2 class="uqm-card-title">历史明细</h2>
+                <p class="uqm-card-desc" id="historyMeta">按日期倒序展示消耗明细</p>
+              </div>
+              <div class="uqm-card-tools uqm-history-tools">
+                <input
+                  type="search"
+                  id="historySearch"
+                  class="uqm-search"
+                  placeholder="筛选 Bot / 模型 / 日期"
+                  aria-label="筛选历史明细"
+                />
+              </div>
+            </div>
+
+            <!-- Narrow Sidebar View (< 560px): compact 2-row item list, zero horizontal scroll -->
+            <div class="uqm-history-list" id="historyList" role="list"></div>
+
+            <!-- Wide View (>= 560px): full multi-column table -->
+            <div class="uqm-table-wrap" id="historyTableWrap">
+              <table class="uqm-table">
+                <colgroup>
+                  <col class="uqm-col-date" />
+                  <col class="uqm-col-owner" />
+                  <col class="uqm-col-total" />
+                  <col class="uqm-col-io" />
+                  <col class="uqm-col-cost" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th id="historyTimeLabel">日期</th>
+                    <th>归属 / 模型</th>
+                    <th class="num">总 Token</th>
+                    <th class="num">新入 / 出 · 缓存</th>
+                    <th class="num">参考价</th>
+                  </tr>
+                </thead>
+                <tbody id="historyBody"></tbody>
+              </table>
+            </div>
+
+            <div class="uqm-table-foot uqm-hidden" id="historyMoreWrap">
+              <button type="button" class="uqm-ghost-btn" id="historyMoreBtn">展开更多</button>
+            </div>
+          </section>
+
+          <!-- 6. Account Remaining Quotas (End of Main Content, before HTTP Bearer Token card) -->
+          <section class="uqm-card" id="quotaSection">
+            <div class="uqm-card-head">
+              <div class="uqm-card-title-wrap">
+                <h2 class="uqm-card-title">账号剩余额度</h2>
+                <p class="uqm-card-desc">
+                  默认优先展示<strong>剩余 %</strong>；&le;15% 标红、&le;40% 标橙，已过重置时间的缓存窗口标灰
+                </p>
+              </div>
+              <div class="uqm-card-tools">
+                <div class="uqm-seg uqm-seg-sm" id="quotaModeSeg" role="group" aria-label="进度条模式">
+                  <button type="button" data-qmode="rem" class="active">进度条: 剩余</button>
+                  <button type="button" data-qmode="used">进度条: 已用</button>
+                </div>
+                <span class="uqm-pill" id="accCountPill">- 账号</span>
+              </div>
+            </div>
+            <div id="accContainer"></div>
+          </section>
+        </main>
+
+        <!-- Optional HTTP Bearer Token Keyring Config (shown in HTTP mode) -->
+        <section class="uqm-card uqm-token-box uqm-hidden" id="httpTokenCard">
+          <div class="uqm-card-head">
+            <div class="uqm-card-title-wrap">
+              <h2 class="uqm-card-title">HTTP Bearer Token（系统密钥链）</h2>
+              <p class="uqm-card-desc" id="httpTokenStatus">未配置 Token</p>
+            </div>
+          </div>
+          <form class="uqm-token-form" id="httpTokenForm">
+            <input
+              type="password"
+              id="httpTokenInput"
+              class="uqm-input"
+              placeholder="输入新的 Bearer Token（仅加密存入系统密钥链）"
+              autocomplete="off"
+            />
+            <button type="submit" class="uqm-primary-btn uqm-btn-sm">保存</button>
+            <button type="button" class="uqm-ghost-btn uqm-btn-sm" id="httpTokenClearBtn">清除</button>
+          </form>
+          <div class="uqm-token-feedback" id="httpTokenFeedback"></div>
+        </section>
+
+        <!-- Footer -->
+        <footer class="uqm-footer" id="footerNote">
+          <span id="footerStats">-</span>
+          <span id="footerCacheInfo">-</span>
+        </footer>
+      </div>
+    </div>
+
+    <div class="uqm-tip" id="tip" role="tooltip"></div>
+    <script src="./ranges.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>
