@@ -323,6 +323,7 @@ describe('today status bar', () => {
     const summary = buildQuotaSummary(snap, { nowMs })
 
     assert.equal(summary.text, '今日 76.8M · $23.5')
+    assert.doesNotMatch(summary.tooltip, /\+|未定价/)
     assert.equal(summary.tone, 'neutral')
     assert.equal(summary.minRemainingPercent, null)
     assert.match(summary.tooltip, /今日总吞吐 76.8M Token · 17 次调用 · 参考价 \$23\.50/)
@@ -333,25 +334,55 @@ describe('today status bar', () => {
     assert.match(summary.tooltip, /点击立即刷新$/)
   })
 
-  test('shows only usage when the price is missing or zero, and supports either provider alone', () => {
+  test('keeps the known subtotal and marks mixed pricing for today only', () => {
+    const model = '上下文压缩 (Checkpoint)'
+    const snap = makeFixtureSnapshot({ hasUnpriced: true, unpricedModels: [model] })
+    const row = snap.rows[0]
+    snap.rows.push({ ...row, s: 'codex', m: model, p: 0 })
+    for (const [price, compact, detailed] of [
+      [16.41, '$16.4+', '$16.41+'],
+      [0.45, '$0.45+', '$0.45+'],
+      [0.001, '<$0.01+', '<$0.01+'],
+    ] as const) {
+      row.p = price
+      const { text, tooltip } = buildQuotaSummary(snap, { nowMs })
+      assert.equal(text, `今日 1M · ${compact}`)
+      assert.ok(tooltip.includes(`参考价 ${detailed}（含未定价模型）`))
+      assert.ok(text.length <= 64)
+      assert.ok(tooltip.length <= 256)
+    }
+
+    snap.rows[1].d = '2026-12-22'
+    const priced = buildQuotaSummary(snap, { nowMs })
+    assert.equal(priced.text, '今日 512K · <$0.01')
+    assert.doesNotMatch(priced.tooltip, /\+|未定价/)
+  })
+
+  test('hides zero prices and distinguishes an unpriced model from a priced zero', () => {
     const snap = makeFixtureSnapshot()
     snap.accounts.codex = []
     snap.rows[0].p = 0
     const ag = buildQuotaSummary(snap, { statusBarMode: 'today', nowMs })
     assert.equal(ag.text, '今日 512K')
+    assert.match(ag.tooltip, /参考价 \$0\.00\n/)
     assert.match(ag.tooltip, /AG 512K \/ CX 0/)
     assert.match(ag.tooltip, /主账号周剩余 AG 71%\n/)
-    snap.rows[0] = { ...snap.rows[0], s: 'codex', p: 0.09 }
+    snap.rows[0] = { ...snap.rows[0], s: 'codex' }
     snap.accounts.antigravity = []
     snap.hasUnpriced = true
     snap.unpricedModels = [snap.rows[0].m]
     const cx = buildQuotaSummary(snap, { nowMs })
     assert.equal(cx.text, '今日 512K')
     assert.match(cx.tooltip, /AG 0 \/ CX 512K/)
-    assert.match(cx.tooltip, /未定价/)
+    assert.match(cx.tooltip, /参考价不完整（含未定价模型）/)
     assert.doesNotMatch(cx.tooltip, /周剩余/)
-    snap.unpricedModels = ['other model']
-    assert.equal(buildQuotaSummary(snap).text, '今日 512K · $0.09')
+  })
+
+  test('marks a positive subtotal when the source reports unpriced usage without model names', () => {
+    const snap = makeFixtureSnapshot({ hasUnpriced: true })
+    const summary = buildQuotaSummary(snap, { nowMs })
+    assert.equal(summary.text, '今日 512K · $0.24+')
+    assert.match(summary.tooltip, /参考价 \$0\.24\+（含未定价模型）/)
   })
 
   test('distinguishes an idle day with zero usage from no snapshot and no hourly support', () => {
@@ -397,6 +428,7 @@ describe('today status bar', () => {
     assert.match(stale.tooltip, /显示缓存/)
     snap.rows[0].i = 1e100
     snap.rows[0].p = 1e100
+    snap.hasUnpriced = true
     for (const summary of [failed, stale, buildQuotaSummary(snap, options)]) {
       assert.ok(summary.text.length <= 64)
       assert.ok(summary.tooltip.length <= 256)

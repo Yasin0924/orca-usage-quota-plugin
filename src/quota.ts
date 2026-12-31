@@ -207,9 +207,12 @@ function todayUsage(snapshot: UsageSnapshot) {
   }
 
   const total = formatCompact(ag + cx)
-  const showPrice = ag + cx > 0 && price > 0 && !unpriced
-  const text = `今日 ${total}` + (showPrice ? ` · ${formatPrice(price, price < 1 ? 2 : 1)}` : '')
-  const reference = unpriced ? '参考价不完整（含未定价模型）' : `参考价 ${formatPrice(price, 2)}`
+  const showPrice = ag + cx > 0 && price > 0
+  let text = `今日 ${total}`
+  if (showPrice) text += ` · ${formatPrice(price, price < 1 ? 2 : 1)}${unpriced ? '+' : ''}`
+  const reference = unpriced && price <= 0
+    ? '参考价不完整（含未定价模型）'
+    : `参考价 ${formatPrice(price, 2)}${unpriced ? '+（含未定价模型）' : ''}`
   const lines = [
     `今日总吞吐 ${total} Token · ${calls} 次调用 · ${reference}`,
     `AG ${formatCompact(ag)} / CX ${formatCompact(cx)}`,

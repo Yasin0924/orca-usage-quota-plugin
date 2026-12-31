@@ -1293,6 +1293,7 @@ code {
   font-size: 10.5px;
   color: var(--uqm-muted-fg);
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 4px 10px;

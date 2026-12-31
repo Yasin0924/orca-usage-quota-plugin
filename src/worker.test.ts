@@ -230,6 +230,23 @@ afterEach(async () => {
 })
 
 describe('trusted-worker integration', () => {
+  test('sends the partial reference price to the status bar when restoring today’s usage', async () => {
+    const snapshot = parseUsageSnapshot(sampleRawPayload())
+    const model = '上下文压缩 (Checkpoint)'
+    snapshot.hasUnpriced = true
+    snapshot.unpricedModels = [model]
+    snapshot.rows.push({ ...snapshot.rows[0], m: model, p: 0 })
+    __setWorkerRuntimeOptionsForTest({ skipInitialRefresh: true })
+    const harness = createMockWorkerHarness({ storage: { cachedSnapshotV1: { snapshot } } })
+    activate(harness.orca)
+    await harness.request('usage.getState')
+    const call = harness.hostCalls.find((c) => c.method === 'statusBar.update')
+    assert.ok(call)
+    const { text, tooltip } = call.params as { text: string; tooltip: string }
+    assert.equal(text, '今日 206.4K · $0.06+')
+    assert.match(tooltip, /参考价 \$0\.06\+（含未定价模型）/)
+  })
+
   test('sends a host-safe statusBar.update when restoring a large account cache', async () => {
     const snapshot = parseUsageSnapshot(sampleRawPayload(0, 0, 0))
     snapshot.accounts.codex[0].buckets[1].usedPercent = 60

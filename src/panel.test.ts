@@ -16,11 +16,13 @@ function readRepoFile(relPath: string): string {
 }
 
 describe('manifest, layout order, responsive CSS, and sanitization', () => {
-  test('manifest version is 0.3.2 and no private IP remains in repo docs/config/source', () => {
+  test('panel and README match the manifest version and no private IP remains in repo docs/config/source', () => {
     const manifestRaw = readRepoFile('orca-plugin.json')
     const manifest = JSON.parse(manifestRaw) as { version: string; id: string }
     assert.equal(manifest.id, 'usage-quota-monitor')
-    assert.equal(manifest.version, '0.3.2')
+    assert.equal(manifest.version, '0.3.3')
+    assert.ok(readRepoFile('panel/index.html').includes(`>v${manifest.version}</span>`))
+    assert.ok(readRepoFile('README.md').includes(`v${manifest.version}`))
 
     const filesToCheck = [
       'orca-plugin.json',
